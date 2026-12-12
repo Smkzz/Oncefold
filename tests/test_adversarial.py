@@ -68,7 +68,10 @@ def test_receipt_tampering_and_scope_changes_fail_closed() -> None:
     current = action(validator_identity="validator/1")
     stored = receipt(current)
     verifier = ReceiptVerifier(InMemoryReceiptStore(), trust_policy())
-    assert verifier.evaluate(current, stored).state.value == "REUSABLE_EXACT"
+    assert (
+        verifier.evaluate(current, stored, available_result_digest=stored.result_digest).state.value
+        == "REUSABLE_EXACT"
+    )
     assert (
         verifier.evaluate(replace(current, trust_scope="other-scope"), stored).state.value
         == "SCOPE_MISMATCH"

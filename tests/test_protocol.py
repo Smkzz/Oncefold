@@ -94,7 +94,11 @@ def test_verifier_fails_closed_for_dependency_scope_and_result_changes() -> None
     receipt = make_receipt(action)
     store.put(receipt)
     verifier = ReceiptVerifier(store, trust_policy())
-    assert verifier.evaluate(action, receipt).state is DecisionState.REUSABLE_EXACT
+    assert verifier.evaluate(action, receipt).state is DecisionState.UNKNOWN
+    assert (
+        verifier.evaluate(action, receipt, available_result_digest=receipt.result_digest).state
+        is DecisionState.REUSABLE_EXACT
+    )
     changed_dependency = replace(
         action,
         dependencies=(DependencyDescriptor("db", "catalog", digest("catalog-v2")),),
@@ -144,7 +148,12 @@ def test_verifier_distinguishes_advisory_verified_and_revoked() -> None:
         is DecisionState.REQUIRES_VALIDATION
     )
     assert (
-        verifier.evaluate(action, verified, validator=lambda _: True).state
+        verifier.evaluate(
+            action,
+            verified,
+            validator=lambda _: True,
+            available_result_digest=verified.result_digest,
+        ).state
         is DecisionState.REUSABLE_EXACT
     )
     assert (
@@ -164,6 +173,8 @@ def test_same_verifier_contract_works_with_memory_and_sqlite(tmp_path: Path) -> 
     for store in (memory, sqlite):
         store.put(receipt)
         assert (
-            ReceiptVerifier(store, trust_policy()).evaluate_digest(action, receipt.digest).state
+            ReceiptVerifier(store, trust_policy())
+            .evaluate_digest(action, receipt.digest, available_result_digest=receipt.result_digest)
+            .state
             is DecisionState.REUSABLE_EXACT
         )

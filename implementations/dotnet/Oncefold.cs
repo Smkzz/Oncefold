@@ -230,7 +230,7 @@ public sealed class WireParser
 
     private WireParser(string source) => _source = source;
 
-    public static Dictionary<string, object?> ParseObject(byte[] bytes)
+    public static Dictionary<string, object?> ParseObject(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length > CanonicalJson.MaxJsonBytes)
             throw new ProtocolException("JSON input exceeds the 1 MiB bound");
@@ -493,7 +493,7 @@ public static class Protocol
         var freshness = StringMap(source, "freshness");
         var completeness = Required(source, "dependency_completeness") as bool?
             ?? throw new ProtocolException("dependency_completeness must be boolean");
-        var validator = OptionalText(source, "validator_identity");
+        var validator = source.TryGetValue("validator_identity", out var identity) && identity is not null ? Text(identity, "validator_identity") : null;
         var raw = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["schema_version"] = schema,
@@ -545,7 +545,7 @@ public static class Protocol
         var resultReference = OptionalText(source, "result_reference");
         var provenance = StringMap(source, "provenance");
         var revocation = OptionalText(source, "revocation_ref");
-        var validator = OptionalText(source, "validator_identity");
+        var validator = source.TryGetValue("validator_identity", out var identity) && identity is not null ? Text(identity, "validator_identity") : null;
         var execution = StringMap(source, "execution_metadata");
         var economics = StringMap(source, "economics");
         var raw = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -633,12 +633,15 @@ public static class Protocol
             return new("UNKNOWN", "result digest mismatch", digest);
         if (receipt.ReuseClass is "EXACT" or "VERIFIED" && !Admits(receipt, policy))
             return new("UNKNOWN", "receipt producer, cache scope, or provenance is not trusted", digest);
-        if (receipt.ReuseClass == "EXACT") return new("REUSABLE_EXACT", "identity and dependencies match", digest);
+        if (receipt.ReuseClass == "EXACT") return availableResultDigest is null
+            ? new("UNKNOWN", "available result digest required", digest)
+            : new("REUSABLE_EXACT", "identity and dependencies match", digest);
         if (receipt.ReuseClass == "VERIFIED")
         {
-            if (receipt.ValidatorIdentity is null || receipt.ValidatorIdentity != action.ValidatorIdentity)
+            if (string.IsNullOrEmpty(receipt.ValidatorIdentity) || receipt.ValidatorIdentity != action.ValidatorIdentity)
                 return new("REQUIRES_VALIDATION", "matching validator identity required", digest);
             if (!hasValidatorResult) return new("REQUIRES_VALIDATION", "current validator required", digest);
+            if (validatorResult && availableResultDigest is null) return new("UNKNOWN", "available result digest required", digest);
             return validatorResult
                 ? new("REUSABLE_EXACT", "current validator passed", digest)
                 : new("STALE", "current validator rejected receipt", digest);

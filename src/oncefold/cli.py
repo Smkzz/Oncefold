@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -13,7 +15,9 @@ from oncefold.protocol import (
     InMemoryReceiptStore,
     ReceiptTrustPolicy,
     ReceiptVerifier,
+    ReuseDecision,
     ReuseReceipt,
+    SQLiteReceiptStore,
 )
 from oncefold.wire import load_json_object
 
@@ -30,7 +34,17 @@ def _add_evaluation_arguments(parser: argparse.ArgumentParser, *, action_require
             else "JSON file containing current Action Identity; defaults to the receipt action"
         ),
     )
-    parser.add_argument("--result-digest", help="digest of the currently available result")
+    result = parser.add_mutually_exclusive_group(required=action_required)
+    result.add_argument("--result", type=Path, help="hash this current result file")
+    result.add_argument(
+        "--result-digest", help="independently computed SHA-256 of the current result bytes"
+    )
+    parser.add_argument(
+        "--revocation-store",
+        type=Path,
+        required=action_required,
+        help="existing consumer-owned Oncefold SQLite store, opened read-only",
+    )
     parser.add_argument(
         "--trusted-producer",
         action="append",
@@ -92,12 +106,23 @@ def main(argv: list[str] | None = None) -> int:
             if args.action
             else receipt.action
         )
-        store = InMemoryReceiptStore()
-        store.put(receipt)
-        decision = ReceiptVerifier(store, _trust_policy(args)).evaluate(
-            action, receipt, available_result_digest=args.result_digest
+        store = (
+            SQLiteReceiptStore(args.revocation_store, read_only=True)
+            if args.revocation_store is not None
+            else InMemoryReceiptStore()
         )
-    except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        result_digest = args.result_digest
+        if args.result is not None:
+            with args.result.open("rb") as result_file:
+                result_digest = hashlib.file_digest(result_file, "sha256").hexdigest()
+        decision = ReceiptVerifier(store, _trust_policy(args)).evaluate(
+            action, receipt, available_result_digest=result_digest
+        )
+        if args.revocation_store is None and decision.state is DecisionState.REUSABLE_EXACT:
+            decision = ReuseDecision(
+                DecisionState.UNKNOWN, "consumer revocation store required", decision.receipt_digest
+            )
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError) as exc:
         print(json.dumps({"state": DecisionState.UNKNOWN.value, "reason": str(exc)}))
         return 2
 

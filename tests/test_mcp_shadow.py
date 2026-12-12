@@ -28,7 +28,11 @@ def test_shadow_adapter_forwards_equivalent_calls_and_compares_results() -> None
     def fake_tool(_: Mapping[str, Any]) -> Mapping[str, Any]:
         nonlocal calls
         calls += 1
-        return {"result": {"content": [{"type": "text", "text": "same"}]}}
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": "same"}]},
+        }
 
     first = proxy.forward(
         request,
@@ -118,3 +122,33 @@ def test_shadow_errors_do_not_become_reuse_evidence(response: Mapping[str, Any])
         assert observation.actual_result_digest is None
         assert observation.shadow_metadata[SHADOW_METADATA_KEY]["would_reuse"] is False
     assert calls == 2
+
+
+def test_numeric_tool_arguments_forward_without_reuse_evidence() -> None:
+    proxy = MCPShadowProxy(InMemoryReceiptStore())
+    request = {"method": "tools/call", "params": {"name": "lookup", "arguments": {"page": 2}}}
+    forwarded = []
+
+    def tool(request: Mapping[str, Any]) -> Mapping[str, Any]:
+        forwarded.append(request)
+        return {"content": [{"type": "text", "text": "page two"}]}
+
+    result = proxy.forward(
+        request,
+        tool,
+        operation_version="1",
+        trust_scope="local",
+        side_effect_class=SideEffectClass.READ_ONLY,
+    )
+    assert forwarded == [request]
+    assert result.calls_executed == 1
+    assert result.decision.state is DecisionState.UNKNOWN
+    assert result.receipt is None
+
+
+def test_bare_tool_result_digest_covers_complete_document() -> None:
+    from oncefold.identity import canonical_json, sha256_digest
+
+    payload = {"content": [{"type": "text", "text": "ordinary tool output"}], "result": "label"}
+    observed = MCPShadowProxy._result_digest(payload, SideEffectClass.READ_ONLY)
+    assert observed == sha256_digest(canonical_json(payload))

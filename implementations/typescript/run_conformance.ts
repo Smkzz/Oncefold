@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
+  MAX_JSON_BYTES,
   canonicalJson,
   canonicalTimestamp,
   evaluate,
@@ -26,7 +27,23 @@ type RawCase = { id: string; json: string; accepted: boolean };
 type TimestampCase = { value: string; accepted: boolean; canonical?: string };
 
 const vectorPath = process.argv[2] ?? "conformance/vectors.json";
-const document = parseJsonObject(readFileSync(vectorPath, "utf8")) as unknown as {
+function readBounded(path: string): string {
+  const fd = openSync(path, "r");
+  try {
+    const bytes = Buffer.alloc(MAX_JSON_BYTES + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used > MAX_JSON_BYTES) throw new Error("conformance corpus exceeds ingress limit");
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, used));
+  } finally {
+    closeSync(fd);
+  }
+}
+const document = parseJsonObject(readBounded(vectorPath)) as unknown as {
   canonicalization: {
     utf8_key_order: Record<string, JsonValue>;
     utf8_key_order_digest: string;

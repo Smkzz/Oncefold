@@ -22,7 +22,7 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const TIMESTAMP = /^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?Z$/;
 const SIDE_EFFECTS = new Set(["READ_ONLY", "LOCAL_WRITE", "EXTERNAL_MUTATION", "UNKNOWN"]);
 const REUSE_CLASSES = new Set(["EXACT", "VERIFIED", "ADVISORY", "UNSAFE"]);
-const MAX_JSON_BYTES = 1_048_576;
+export const MAX_JSON_BYTES = 1_048_576;
 const MAX_JSON_DEPTH = 32;
 
 export type Action = {
@@ -365,7 +365,7 @@ export function parseAction(value: unknown): Action {
   const freshness = stringMap(source.freshness, "freshness");
   const dependencyCompleteness = source.dependency_completeness as boolean;
   if (typeof dependencyCompleteness !== "boolean") fail("dependency_completeness must be boolean");
-  const validatorIdentity = source.validator_identity === undefined ? null : text(source.validator_identity, "validator_identity", true);
+  const validatorIdentity = source.validator_identity == null ? null : text(source.validator_identity, "validator_identity");
   const raw: Record<string, JsonValue> = {
     schema_version: ACTION_SCHEMA,
     operation_identity: operationIdentity,
@@ -402,7 +402,7 @@ export function parseReceipt(value: unknown, allowMissingDigest = false): Receip
   const resultReference = source.result_reference === undefined ? null : text(source.result_reference, "result_reference", true);
   const provenance = stringMap(source.provenance, "provenance");
   const revocationRef = source.revocation_ref === undefined ? null : text(source.revocation_ref, "revocation_ref", true);
-  const validatorIdentity = source.validator_identity === undefined ? null : text(source.validator_identity, "validator_identity", true);
+  const validatorIdentity = source.validator_identity == null ? null : text(source.validator_identity, "validator_identity");
   const executionMetadata = stringMap(source.execution_metadata, "execution_metadata");
   const economics = stringMap(source.economics, "economics");
   const raw: Record<string, JsonValue> = {
@@ -448,13 +448,15 @@ export function evaluate(action: Action, receipt: Receipt, options: { revoked?: 
   if (options.availableResultDigest !== undefined && (!DIGEST.test(options.availableResultDigest) || options.availableResultDigest !== receipt.resultDigest)) return { state: "UNKNOWN", reason: "result digest mismatch", receiptDigest };
   if (receipt.reuseClass === "EXACT") {
     if (!admits(receipt, trustPolicy)) return { state: "UNKNOWN", reason: "receipt producer, cache scope, or provenance is not trusted", receiptDigest };
+    if (options.availableResultDigest === undefined) return { state: "UNKNOWN", reason: "available result digest required", receiptDigest };
     return { state: "REUSABLE_EXACT", reason: "identity and dependencies match", receiptDigest };
   }
   if (receipt.reuseClass === "VERIFIED") {
     if (!admits(receipt, trustPolicy)) return { state: "UNKNOWN", reason: "receipt producer, cache scope, or provenance is not trusted", receiptDigest };
-    if (receipt.validatorIdentity === null || receipt.validatorIdentity !== action.validatorIdentity) return { state: "REQUIRES_VALIDATION", reason: "matching validator identity required", receiptDigest };
+    if (!receipt.validatorIdentity || receipt.validatorIdentity !== action.validatorIdentity) return { state: "REQUIRES_VALIDATION", reason: "matching validator identity required", receiptDigest };
     if (options.validatorResult !== undefined && typeof options.validatorResult !== "boolean") return { state: "UNKNOWN", reason: "current validator returned a non-boolean result", receiptDigest };
     if (options.validatorResult === undefined) return { state: "REQUIRES_VALIDATION", reason: "current validator required", receiptDigest };
+    if (options.validatorResult && options.availableResultDigest === undefined) return { state: "UNKNOWN", reason: "available result digest required", receiptDigest };
     return options.validatorResult ? { state: "REUSABLE_EXACT", reason: "current validator passed", receiptDigest } : { state: "STALE", reason: "current validator rejected receipt", receiptDigest };
   }
   if (receipt.reuseClass === "ADVISORY") return { state: "ADVISORY_ONLY", reason: "context only; not authoritative", receiptDigest };
