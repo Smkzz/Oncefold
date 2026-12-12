@@ -205,15 +205,17 @@ digest or validator, the consumer MUST apply this precedence:
 9. malformed or unequal available result digest -> `UNKNOWN`;
 10. authoritative reuse class with a producer/cache/provenance policy failure
     -> `UNKNOWN`;
-11. reuse class `EXACT` -> `REUSABLE_EXACT`;
+11. reuse class `EXACT` with independently observed matching result digest ->
+    `REUSABLE_EXACT`; without it -> `UNKNOWN`;
 12. reuse class `VERIFIED`:
     - missing or non-matching validator identity -> `REQUIRES_VALIDATION`;
     - no current validator -> `REQUIRES_VALIDATION`;
-    - validator pass -> `REUSABLE_EXACT`;
+    - validator pass with an independently observed matching result digest ->
+      `REUSABLE_EXACT`; without it -> `UNKNOWN`;
     - validator failure -> `STALE`; and
 13. reuse class `ADVISORY` -> `ADVISORY_ONLY`.
 
-A current validator exception or non-boolean return is `UNKNOWN`; it is never a
+A validator identity, when present, MUST be non-empty. A current validator exception or non-boolean return is `UNKNOWN`; it is never a
 successful validation.
 
 The only decision states are:

@@ -171,7 +171,9 @@ executable directly as above. The console script `oncefold` and
 
 ```sh
 python -m oncefold inspect .tmp/quickstart/receipt.json
-python -m oncefold check .tmp/quickstart/receipt.json --action .tmp/quickstart/current-action.json --trusted-producer generic-cli-producer --trusted-cache-scope private --require-provenance example=producer
+# Only for this demonstration, initialize a new consumer-owned store:
+python -c 'from oncefold import SQLiteReceiptStore; SQLiteReceiptStore(".tmp/quickstart/consumer-state.sqlite")'
+python -m oncefold check .tmp/quickstart/receipt.json --action .tmp/quickstart/current-action.json --result .tmp/quickstart/receipt.result.txt --revocation-store .tmp/quickstart/consumer-state.sqlite --trusted-producer generic-cli-producer --trusted-cache-scope private --require-provenance example=producer
 ```
 
 The first command reports `UNKNOWN` and exits **0** because no producer is
@@ -179,17 +181,17 @@ trusted by default. The second reports `REUSABLE_EXACT` and exits **0** for the
 unchanged fixture. Both include a `receipt_digest` field in their JSON output.
 
 `check` and `verify` require `--action` from independently observed current state.
-The core CLI's `--result-digest` is optional: without it, the CLI **does not
-check available result bytes**. Supply a SHA-256 computed from the actual result
-when gating its reuse, or use the consumer example, which always performs this
-check. The demo action export is a snapshot; regenerate it when current facts
-change. Never build trust flags or a current action by copying the incoming
-receipt's claims.
+The gate requires either `--result` (hash a local result file) or
+`--result-digest` (a SHA-256 independently computed from the actual bytes).
+Do not copy the expected digest out of the receipt. The action export is a
+snapshot; regenerate it when current facts change.
 
-The CLI creates a fresh in-memory store per invocation. It recognizes an
-embedded `revocation_ref`, but does not fetch an external revocation feed or
-retain revocations between invocations. It also does not run validators; supply
-a current validator and a suitable store through the Python API when needed.
+Pass the consumer's existing trusted SQLite state as `--revocation-store`.
+The gate opens it read-only and refuses to authorize reuse without it.
+Do not initialize a fresh store for each production decision or accept a
+store supplied by the producer. Oncefold cannot establish whether the
+consumer's store is current. The CLI does not run validators; supply a
+current validator and a suitable store through the Python API when needed.
 
 ## What Oncefold does and does not own
 

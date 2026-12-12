@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Require current result evidence for exact reuse across the reference verifiers.
+  CLI gates now require an existing consumer-owned SQLite revocation store and
+  either a result file or its independently computed digest. Go's verifier
+  takes an optional digest pointer; supplied validator identities must be non-empty.
+- Read conformance files within their existing 1 MiB ingress limit. Keep valid
+  numeric MCP calls forwarding without reuse evidence, and hash bare results
+  without confusing them with JSON-RPC envelopes.
+
 - Reject nested MCP tool errors, malformed error flags, and JSON-RPC failures
   before recording a reusable shadow receipt; failed forwarded calls remain
   observable without hashing protocol error codes as result data.

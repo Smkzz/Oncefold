@@ -24,7 +24,7 @@
     "trust_scope": {"type": "string", "minLength": 1, "maxLength": 4096},
     "cache_scope": {"type": "string", "minLength": 1, "maxLength": 4096},
     "revocation_ref": {"anyOf": [{"type": "string", "maxLength": 4096}, {"type": "null"}]},
-    "validator_identity": {"anyOf": [{"type": "string", "maxLength": 4096}, {"type": "null"}]},
+    "validator_identity": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]},
     "execution_metadata": {"$ref": "#/$defs/stringMap"},
     "economics": {"$ref": "#/$defs/stringMap"},
     "receipt_digest": {"$ref": "#/$defs/digest"}

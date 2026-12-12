@@ -18,6 +18,7 @@ from oncefold.protocol import (
     ReceiptTrustPolicy,
     ReceiptVerifier,
     ReuseReceipt,
+    SQLiteReceiptStore,
 )
 from oncefold.wire import parse_json_object
 
@@ -114,7 +115,7 @@ def test_cli_producer_receipt_is_consumable_by_python_verifier(tmp_path: Path) -
     decision = ReceiptVerifier(
         store,
         ReceiptTrustPolicy.for_producer("generic-cli-producer", "private"),
-    ).evaluate(receipt.action, receipt)
+    ).evaluate(receipt.action, receipt, available_result_digest=receipt.result_digest)
     assert decision.state is DecisionState.REUSABLE_EXACT
     consumed = subprocess.run(
         [sys.executable, "examples/interop_consumer.py", str(receipt_path)],
@@ -144,6 +145,8 @@ def test_cli_producer_receipt_is_consumable_by_python_verifier(tmp_path: Path) -
         env=SOURCE_ENV,
     )
     assert unchecked.returncode == 2
+    state_path = tmp_path / "consumer-state.sqlite"
+    SQLiteReceiptStore(state_path)
     checked = subprocess.run(
         [
             sys.executable,
@@ -153,6 +156,10 @@ def test_cli_producer_receipt_is_consumable_by_python_verifier(tmp_path: Path) -
             str(receipt_path),
             "--action",
             str(action_path),
+            "--result",
+            str(receipt_path.with_suffix(".result.txt")),
+            "--revocation-store",
+            str(state_path),
             "--trusted-producer",
             "generic-cli-producer",
             "--trusted-cache-scope",

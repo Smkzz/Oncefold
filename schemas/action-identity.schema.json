@@ -17,7 +17,7 @@
     "authorization_scope_digest": {"anyOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]},
     "freshness": {"$ref": "#/$defs/stringMap"},
     "dependency_completeness": {"type": "boolean"},
-    "validator_identity": {"anyOf": [{"type": "string", "maxLength": 4096}, {"type": "null"}]}
+    "validator_identity": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]}
   },
   "$defs": {
     "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},

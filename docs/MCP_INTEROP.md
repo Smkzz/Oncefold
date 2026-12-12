@@ -16,7 +16,8 @@ The reference `oncefold.mcp_shadow` adapter shows the boundary:
 1. derive an action input digest from bounded, number-free tool arguments;
 2. forward the real call;
 3. record a receipt only for an ordinary successful read-only result;
-4. evaluate a later equivalent action against the stored receipt; and
+4. evaluate a later forwarded response against the prior receipt and require its
+   independently observed digest before reporting exact reuse; and
 5. report the decision and result comparison as local shadow metadata.
 
 The adapter defaults `dependency_completeness` to `false`; a caller must pass
@@ -26,8 +27,10 @@ complete. The same rule applies to the CLI and all other consumers.
 The adapter's verifier has no trusted producer by default. A caller that wants
 an authoritative `REUSABLE_EXACT` observation must pass a
 `ReceiptTrustPolicy` binding the expected MCP producer and cache scope. Numeric
-tool arguments and numeric tool results are rejected by the canonicalizer rather
-than hashed with language-specific number rules. An integration that needs
+tool arguments and results are not hashed with language-specific number rules.
+They still pass through the real tool; the adapter abstains from creating reuse
+evidence for them. A bare result is hashed in full; only a framed JSON-RPC
+success response is unwrapped. An integration that needs
 numeric MCP inputs or outputs must provide a separate deterministic digest
 contract instead of relying on the reference adapter's generic canonicalizer.
 

@@ -59,6 +59,10 @@ def _optional_text(value: object | None, field_name: str) -> str | None:
     return None if value is None else _bounded_text(value, field_name, required=False)
 
 
+def _optional_validator_identity(value: object | None) -> str | None:
+    return None if value is None else _bounded_text(value, "validator_identity")
+
+
 def _boolean(value: object, field_name: str, *, default: bool) -> bool:
     if value is _MISSING:
         return default
@@ -195,7 +199,7 @@ class ActionIdentity:
         object.__setattr__(
             self,
             "validator_identity",
-            _optional_text(self.validator_identity, "validator_identity"),
+            _optional_validator_identity(self.validator_identity),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -269,9 +273,7 @@ class ActionIdentity:
                 "dependency_completeness",
                 default=False,
             ),
-            validator_identity=_optional_text(
-                value.get("validator_identity"), "validator_identity"
-            ),
+            validator_identity=_optional_validator_identity(value.get("validator_identity")),
         )
 
 
@@ -347,7 +349,7 @@ class ReuseReceipt:
         object.__setattr__(
             self,
             "validator_identity",
-            _optional_text(self.validator_identity, "validator_identity"),
+            _optional_validator_identity(self.validator_identity),
         )
 
     def as_dict(self, *, include_receipt_digest: bool = True) -> dict[str, Any]:
@@ -434,9 +436,7 @@ class ReuseReceipt:
             trust_scope=_bounded_text(value["trust_scope"], "trust_scope"),
             cache_scope=_bounded_text(value["cache_scope"], "cache_scope"),
             revocation_ref=_optional_text(value.get("revocation_ref"), "revocation_ref"),
-            validator_identity=_optional_text(
-                value.get("validator_identity"), "validator_identity"
-            ),
+            validator_identity=_optional_validator_identity(value.get("validator_identity")),
             execution_metadata=_string_mapping(
                 cast(Mapping[str, Any], value.get("execution_metadata", {})), "execution_metadata"
             ),
@@ -510,12 +510,17 @@ class InMemoryReceiptStore:
 class SQLiteReceiptStore:
     """Reference receipt backend; the public verifier does not depend on SQLite."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, read_only: bool = False) -> None:
         self.path = str(path)
+        self._read_only_uri = (
+            Path(path).resolve(strict=True).as_uri() + "?mode=ro" if read_only else None
+        )
+        if read_only:
+            return
         parent = Path(self.path).parent
         if str(parent) not in {"", "."}:
             parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path)
+        db = self._connect()
         try:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS oncefold_receipts "
@@ -530,11 +535,16 @@ class SQLiteReceiptStore:
         finally:
             db.close()
 
+    def _connect(self) -> sqlite3.Connection:
+        if self._read_only_uri is not None:
+            return sqlite3.connect(self._read_only_uri, uri=True)
+        return sqlite3.connect(self.path)
+
     def put(self, receipt: ReuseReceipt) -> None:
         payload = json.dumps(
             receipt.as_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
-        db = sqlite3.connect(self.path)
+        db = self._connect()
         try:
             db.execute(
                 "INSERT INTO oncefold_receipts (digest, payload, revoked) VALUES (?, ?, 0) "
@@ -546,7 +556,7 @@ class SQLiteReceiptStore:
             db.close()
 
     def get(self, receipt_digest: str) -> ReuseReceipt | None:
-        db = sqlite3.connect(self.path)
+        db = self._connect()
         try:
             row = db.execute(
                 "SELECT payload, revoked FROM oncefold_receipts WHERE digest = ?",
@@ -563,7 +573,7 @@ class SQLiteReceiptStore:
         return receipt if receipt.digest == receipt_digest else None
 
     def is_revoked(self, receipt_digest: str) -> bool:
-        db = sqlite3.connect(self.path)
+        db = self._connect()
         try:
             row = db.execute(
                 "SELECT revoked FROM oncefold_receipts WHERE digest = ?", (receipt_digest,)
@@ -579,7 +589,7 @@ class SQLiteReceiptStore:
         _check_digest_field(receipt_digest, "receipt_digest")
         if len(reason) > _MAX_STRING:
             raise ValueError("revocation reason exceeds the canonical bound")
-        db = sqlite3.connect(self.path)
+        db = self._connect()
         try:
             db.execute(
                 "INSERT INTO oncefold_revocations (digest, reason) VALUES (?, ?) "
@@ -755,6 +765,10 @@ class ReceiptVerifier:
                     "receipt producer, cache scope, or provenance is not trusted",
                     receipt_digest,
                 )
+            if available_result_digest is None:
+                return ReuseDecision(
+                    DecisionState.UNKNOWN, "available result digest required", receipt_digest
+                )
             return ReuseDecision(
                 DecisionState.REUSABLE_EXACT, "identity and dependencies match", receipt_digest
             )
@@ -791,6 +805,10 @@ class ReceiptVerifier:
                     receipt_digest,
                 )
             if validation_result:
+                if available_result_digest is None:
+                    return ReuseDecision(
+                        DecisionState.UNKNOWN, "available result digest required", receipt_digest
+                    )
                 return ReuseDecision(
                     DecisionState.REUSABLE_EXACT, "current validator passed", receipt_digest
                 )

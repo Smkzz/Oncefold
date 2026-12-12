@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from oncefold import ActionIdentity, DecisionState, ReuseClass, ReuseReceipt
+from oncefold import ActionIdentity, DecisionState, ReuseClass, ReuseReceipt, SQLiteReceiptStore
 from oncefold.wire import load_json_object
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,6 +185,8 @@ def test_documented_cli_state_exit_matrix(
         receipt = replace(receipt, producer_identity="untrusted-producer")
     receipt_path.write_text(json.dumps(receipt.as_dict()), encoding="utf-8")
     action_path.write_text(json.dumps(action.as_dict()), encoding="utf-8")
+    state_path = receipt_path.parent / "consumer-state.sqlite"
+    SQLiteReceiptStore(state_path)
     result = run_python(
         "-m",
         "oncefold",
@@ -192,6 +194,8 @@ def test_documented_cli_state_exit_matrix(
         str(receipt_path),
         "--action",
         str(action_path),
+        "--revocation-store",
+        str(state_path),
         "--result-digest",
         hashlib.sha256(receipt_path.with_suffix(".result.txt").read_bytes()).hexdigest(),
         "--trusted-producer",
@@ -219,6 +223,8 @@ def test_cli_parse_failure_overrides_state_table(receipt_path: Path, command: st
     action_path = receipt_path.parent / "current-action.json"
     assert consumer(receipt_path, "--action-output", str(action_path)).returncode == 0
     receipt_path.write_text("not JSON", encoding="utf-8")
+    state_path = receipt_path.parent / "consumer-state.sqlite"
+    SQLiteReceiptStore(state_path)
     result = run_python(
         "-m",
         "oncefold",
@@ -226,6 +232,10 @@ def test_cli_parse_failure_overrides_state_table(receipt_path: Path, command: st
         str(receipt_path),
         "--action",
         str(action_path),
+        "--revocation-store",
+        str(state_path),
+        "--result",
+        str(receipt_path.with_suffix(".result.txt")),
         cwd=receipt_path.parent,
     )
     assert result.returncode == 2
@@ -290,3 +300,37 @@ def test_action_export_cannot_overwrite_hardlinked_evidence(
     assert result.returncode == 2
     assert evidence.read_bytes() == original
     assert json.loads(result.stdout)["state"] == "UNKNOWN"
+
+
+def test_cli_consults_consumer_sqlite_read_only(receipt_path: Path) -> None:
+    action = receipt_path.parent / "current-action.json"
+    assert consumer(receipt_path, "--action-output", str(action)).returncode == 0
+    state = receipt_path.parent / "consumer-state.sqlite"
+    SQLiteReceiptStore(state)
+    checks = [
+        "-m",
+        "oncefold",
+        "check",
+        str(receipt_path),
+        "--action",
+        str(action),
+        "--result",
+        str(receipt_path.with_suffix(".result.txt")),
+        "--revocation-store",
+        str(state),
+        "--trusted-producer",
+        "generic-cli-producer",
+        "--trusted-cache-scope",
+        "private",
+    ]
+    baseline = state.read_bytes()
+    result = run_python(*checks, cwd=receipt_path.parent)
+    assert result.returncode == 0
+    assert state.read_bytes() == baseline
+    receipt = ReuseReceipt.from_dict(load_json_object(receipt_path))
+    SQLiteReceiptStore(state).revoke(receipt.digest, "retired demo fixture")
+    revoked_state = state.read_bytes()
+    result = run_python(*checks, cwd=receipt_path.parent)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["state"] == "REVOKED"
+    assert state.read_bytes() == revoked_state

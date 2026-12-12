@@ -46,5 +46,7 @@ receipt = ReuseReceipt(
 store = InMemoryReceiptStore()
 store.put(receipt)
 policy = ReceiptTrustPolicy.for_producer(TRUSTED_PRODUCER, TRUSTED_CACHE_SCOPE)
-decision = ReceiptVerifier(store, policy).evaluate(action, receipt)
+decision = ReceiptVerifier(store, policy).evaluate(
+    action, receipt, available_result_digest=digest("result:oncefold")
+)
 print(json.dumps({"state": decision.state.value, "reason": decision.reason}, sort_keys=True))

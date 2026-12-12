@@ -28,7 +28,7 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var timestampPattern = regexp.MustCompile(`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?Z$`)
 
 const (
-	maxJSONBytes = 1_048_576
+	MaxJSONBytes = 1_048_576
 	maxJSONDepth = 32
 )
 
@@ -183,8 +183,8 @@ func SHA256Canonical(value any) (string, error) {
 }
 
 func validateJSONText(data []byte) error {
-	if len(data) > maxJSONBytes {
-		return fmt.Errorf("JSON input exceeds %d bytes", maxJSONBytes)
+	if len(data) > MaxJSONBytes {
+		return fmt.Errorf("JSON input exceeds %d bytes", MaxJSONBytes)
 	}
 	if !utf8.Valid(data) {
 		return fmt.Errorf("JSON input is not valid UTF-8")
@@ -506,6 +506,17 @@ func optionalDigest(value any, name string) (*string, error) {
 	return &digest, err
 }
 
+func optionalValidatorIdentity(value any) (*string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	identity, _, err := stringValue(value, "validator_identity", false)
+	if err != nil {
+		return nil, err
+	}
+	return &identity, nil
+}
+
 func optionalText(value any, name string) (*string, error) {
 	if value == nil {
 		return nil, nil
@@ -633,7 +644,7 @@ func ParseAction(source map[string]any) (Action, error) {
 			return Action{}, fmt.Errorf("dependency_completeness must be boolean")
 		}
 	}
-	validator, err := optionalText(source["validator_identity"], "validator_identity")
+	validator, err := optionalValidatorIdentity(source["validator_identity"])
 	if err != nil {
 		return Action{}, err
 	}
@@ -725,7 +736,7 @@ func ParseReceipt(source map[string]any, allowMissingDigest bool) (Receipt, erro
 	if err != nil {
 		return Receipt{}, err
 	}
-	validator, err := optionalText(source["validator_identity"], "validator_identity")
+	validator, err := optionalValidatorIdentity(source["validator_identity"])
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -759,7 +770,7 @@ func ParseReceipt(source map[string]any, allowMissingDigest bool) (Receipt, erro
 	return Receipt{Raw: raw, Digest: receiptDigest, Action: action, ResultDigest: resultDigest, ReuseClass: reuseClass, TrustScope: trustScope, RevocationRef: revocation, ValidatorIdentity: validator, DependencySnapshot: snapshot, CacheScope: cacheScope, ProducerIdentity: producer, Provenance: provenance}, nil
 }
 
-func Evaluate(action Action, receipt Receipt, revoked bool, availableResultDigest string, validatorResult *bool, trustPolicy TrustPolicy) Decision {
+func Evaluate(action Action, receipt Receipt, revoked bool, availableResultDigest *string, validatorResult *bool, trustPolicy TrustPolicy) Decision {
 	if revoked || receipt.RevocationRef != nil {
 		return Decision{State: Revoked, Reason: "receipt revoked", ReceiptDigest: receipt.Digest}
 	}
@@ -783,12 +794,15 @@ func Evaluate(action Action, receipt Receipt, revoked bool, availableResultDiges
 	if left != right {
 		return Decision{State: Stale, Reason: "dependency snapshot mismatch", ReceiptDigest: receipt.Digest}
 	}
-	if availableResultDigest != "" && (!digestPattern.MatchString(availableResultDigest) || availableResultDigest != receipt.ResultDigest) {
+	if availableResultDigest != nil && (!digestPattern.MatchString(*availableResultDigest) || *availableResultDigest != receipt.ResultDigest) {
 		return Decision{State: Unknown, Reason: "result digest mismatch", ReceiptDigest: receipt.Digest}
 	}
 	if receipt.ReuseClass == "EXACT" {
 		if !admits(receipt, trustPolicy) {
 			return Decision{State: Unknown, Reason: "receipt producer, cache scope, or provenance is not trusted", ReceiptDigest: receipt.Digest}
+		}
+		if availableResultDigest == nil {
+			return Decision{State: Unknown, Reason: "available result digest required", ReceiptDigest: receipt.Digest}
 		}
 		return Decision{State: ReusableExact, Reason: "identity and dependencies match", ReceiptDigest: receipt.Digest}
 	}
@@ -796,13 +810,16 @@ func Evaluate(action Action, receipt Receipt, revoked bool, availableResultDiges
 		if !admits(receipt, trustPolicy) {
 			return Decision{State: Unknown, Reason: "receipt producer, cache scope, or provenance is not trusted", ReceiptDigest: receipt.Digest}
 		}
-		if receipt.ValidatorIdentity == nil || pointerString(receipt.ValidatorIdentity) != pointerString(action.ValidatorIdentity) {
+		if receipt.ValidatorIdentity == nil || *receipt.ValidatorIdentity == "" || action.ValidatorIdentity == nil || *receipt.ValidatorIdentity != *action.ValidatorIdentity {
 			return Decision{State: RequiresValidation, Reason: "matching validator identity required", ReceiptDigest: receipt.Digest}
 		}
 		if validatorResult == nil {
 			return Decision{State: RequiresValidation, Reason: "current validator required", ReceiptDigest: receipt.Digest}
 		}
 		if *validatorResult {
+			if availableResultDigest == nil {
+				return Decision{State: Unknown, Reason: "available result digest required", ReceiptDigest: receipt.Digest}
+			}
 			return Decision{State: ReusableExact, Reason: "current validator passed", ReceiptDigest: receipt.Digest}
 		}
 		return Decision{State: Stale, Reason: "current validator rejected receipt", ReceiptDigest: receipt.Digest}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -32,7 +33,7 @@ type vectorCase struct {
 	ReceiptPatch          map[string]any `json:"receipt_patch"`
 	RecomputeReceipt      bool           `json:"recompute_receipt_digest"`
 	Revoked               bool           `json:"revoked"`
-	AvailableResultDigest string         `json:"available_result_digest"`
+	AvailableResultDigest *string        `json:"available_result_digest"`
 	ValidatorResult       *bool          `json:"validator_result"`
 	ExpectedState         string         `json:"expected_state"`
 }
@@ -60,6 +61,22 @@ func merge(base, patch map[string]any) (map[string]any, error) {
 	return result, nil
 }
 
+func readBounded(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, verifier.MaxJSONBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > verifier.MaxJSONBytes {
+		return nil, fmt.Errorf("conformance corpus exceeds ingress limit")
+	}
+	return data, nil
+}
+
 func main() {
 	vectorPath := "conformance/vectors.json"
 	if len(os.Args) > 1 {
@@ -67,7 +84,7 @@ func main() {
 	} else if _, err := os.Stat(vectorPath); err != nil {
 		vectorPath = filepath.Join("..", "..", "conformance", "vectors.json")
 	}
-	data, err := os.ReadFile(vectorPath)
+	data, err := readBounded(vectorPath)
 	if err != nil {
 		panic(err)
 	}

@@ -10,7 +10,12 @@ if (args.Length != 2 || !string.Equals(args[0], "conformance", StringComparison.
 try
 {
     var path = Path.GetFullPath(args[1]);
-    var corpus = WireParser.ParseObject(File.ReadAllBytes(path));
+    using var stream = File.OpenRead(path);
+    var bytes = new byte[CanonicalJson.MaxJsonBytes + 1];
+    var count = stream.ReadAtLeast(bytes, bytes.Length, false);
+    if (count > CanonicalJson.MaxJsonBytes)
+        throw new ProtocolException("conformance corpus exceeds ingress limit");
+    var corpus = WireParser.ParseObject(bytes.AsSpan(0, count));
     var result = Conformance.Run(corpus);
     Console.WriteLine($"{{\"implementation\":\"dotnet-independent\",\"total\":{result.Total},\"passed\":{result.Passed},\"failures\":{CanonicalJson.Canonicalize(result.Failures)}}}");
     return result.Passed == result.Total ? 0 : 1;

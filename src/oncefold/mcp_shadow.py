@@ -87,22 +87,34 @@ class MCPShadowProxy:
         )
 
     @staticmethod
-    def _result_digest(result: Mapping[str, Any]) -> str:
-        value = result.get("result", result)
-        return sha256_digest(canonical_json(value))
-
-    @staticmethod
-    def _eligible(result: Mapping[str, Any], side_effect_class: SideEffectClass) -> bool:
-        if side_effect_class is not SideEffectClass.READ_ONLY or "error" in result:
-            return False
-        # Accept both a bare CallToolResult and a JSON-RPC response envelope.
-        # An error (or malformed error flag) cannot become exact reuse evidence.
-        value = result.get("result", result)
-        return (
-            isinstance(value, Mapping)
-            and result.get("isError", False) is False
-            and value.get("isError", False) is False
-        )
+    def _result_digest(result: Mapping[str, Any], side_effect_class: SideEffectClass) -> str | None:
+        if (
+            side_effect_class is not SideEffectClass.READ_ONLY
+            or "error" in result
+            or result.get("isError", False) is not False
+        ):
+            return None
+        value: Any = result
+        if "jsonrpc" in result:
+            if (
+                set(result) != {"jsonrpc", "id", "result"}
+                or result["jsonrpc"] != "2.0"
+                or type(result["id"]) not in (str, int)
+            ):
+                return None
+            value = result["result"]
+        # Bare tool results may contain an application field named "result".
+        # Never unwrap that field without the complete response envelope.
+        if (
+            not isinstance(value, Mapping)
+            or not isinstance(value.get("content"), list)
+            or value.get("isError", False) is not False
+        ):
+            return None
+        try:
+            return sha256_digest(canonical_json(value))
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _metadata(
@@ -151,20 +163,37 @@ class MCPShadowProxy:
             validator_identity=validator_identity,
             dependency_completeness=dependency_completeness,
         )
-        if not self._eligible(result, side_effect_class):
+        return self._record_result(
+            action,
+            self._result_digest(result, side_effect_class),
+            producer_identity=producer_identity,
+            cache_scope=cache_scope,
+            created_at=created_at,
+        )
+
+    def _record_result(
+        self,
+        action: ActionIdentity,
+        result_digest: str | None,
+        *,
+        producer_identity: str,
+        cache_scope: str,
+        created_at: datetime | None = None,
+    ) -> ShadowObservation:
+        if result_digest is None:
             decision = ReuseDecision(DecisionState.UNSAFE, "ineligible MCP result")
             return ShadowObservation(decision, self._metadata(decision, receipt_digest=None))
         receipt = ReuseReceipt(
             action=action,
-            result_digest=self._result_digest(result),
+            result_digest=result_digest,
             media_type="application/json",
             producer_identity=producer_identity,
             reuse_class=ReuseClass.EXACT,
-            dependency_snapshot=tuple(dependencies),
+            dependency_snapshot=action.dependencies,
             provenance={"protocol": "mcp", "method": "tools/call"},
-            trust_scope=trust_scope,
+            trust_scope=action.trust_scope,
             cache_scope=cache_scope,
-            validator_identity=validator_identity,
+            validator_identity=action.validator_identity,
             created_at=created_at or datetime.now(UTC),
         )
         self.store.put(receipt)
@@ -222,47 +251,46 @@ class MCPShadowProxy:
         cache_scope: str = "private",
         dependency_completeness: bool = False,
     ) -> ShadowObservation:
-        prior = self.evaluate_tools_call(
-            request,
-            operation_version=operation_version,
-            trust_scope=trust_scope,
-            side_effect_class=side_effect_class,
-            dependencies=dependencies,
-            environment=environment,
-            authorization_scope_digest=authorization_scope_digest,
-            dependency_completeness=dependency_completeness,
-        )
+        # Parse the call shape separately. Unrepresentable evidence must not
+        # prevent a valid tool request from being forwarded exactly once.
+        self._call_parts(request)
+        try:
+            action = self.action_for_request(
+                request,
+                operation_version=operation_version,
+                trust_scope=trust_scope,
+                side_effect_class=side_effect_class,
+                dependencies=dependencies,
+                environment=environment,
+                authorization_scope_digest=authorization_scope_digest,
+                validator_identity=validator_identity,
+                dependency_completeness=dependency_completeness,
+            )
+        except (TypeError, ValueError):
+            call(request)
+            decision = ReuseDecision(DecisionState.UNKNOWN, "MCP action evidence is unsupported")
+            return ShadowObservation(
+                decision, self._metadata(decision, receipt_digest=None), calls_executed=1
+            )
+        prior_digest = self._by_action.get(action.digest)
         actual_result = call(request)
-        actual_digest = (
-            self._result_digest(actual_result)
-            if self._eligible(actual_result, side_effect_class)
-            else None
-        )
-        prior_digest = (
-            prior.receipt.digest
-            if prior.receipt is not None
-            else prior.shadow_metadata[SHADOW_METADATA_KEY]["receipt_digest"]
+        actual_digest = self._result_digest(actual_result, side_effect_class)
+        prior = (
+            self.verifier.evaluate_digest(
+                action, prior_digest, available_result_digest=actual_digest
+            )
+            if prior_digest is not None
+            else ReuseDecision(DecisionState.UNKNOWN, "no prior receipt")
         )
         matches = None
-        if isinstance(prior_digest, str):
+        if prior_digest is not None and actual_digest is not None:
             prior_receipt = self.store.get(prior_digest)
             matches = prior_receipt is not None and prior_receipt.result_digest == actual_digest
-        observed = self.observe_tools_call(
-            request,
-            actual_result,
-            operation_version=operation_version,
-            trust_scope=trust_scope,
-            side_effect_class=side_effect_class,
-            dependencies=dependencies,
-            environment=environment,
-            authorization_scope_digest=authorization_scope_digest,
-            producer_identity=producer_identity,
-            validator_identity=validator_identity,
-            cache_scope=cache_scope,
-            dependency_completeness=dependency_completeness,
+        observed = self._record_result(
+            action, actual_digest, producer_identity=producer_identity, cache_scope=cache_scope
         )
         metadata = self._metadata(
-            prior.decision,
+            prior,
             receipt_digest=prior_digest
             if isinstance(prior_digest, str)
             else observed.receipt.digest
@@ -272,7 +300,7 @@ class MCPShadowProxy:
             matches_prior=matches,
         )
         return ShadowObservation(
-            prior.decision,
+            prior,
             metadata,
             observed.receipt,
             actual_digest,
